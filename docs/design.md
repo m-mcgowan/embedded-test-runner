@@ -392,7 +392,7 @@ embedded-test-runner/
 │       ├── robust_doctest_parser.py  # fixes PIO doctest parser crash
 │       └── timing_tracker.py    # per-test duration + slow test report
 ├── examples/
-│   └── test_custom_runner.py    # copy to project; auto-installs deps
+│   └── test_custom_runner.py    # copy to project; imports from .pio/libdeps
 ├── scripts/
 │   └── release.sh               # version bump, tag, push, GH release
 └── tests/
