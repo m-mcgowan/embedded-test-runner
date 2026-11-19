@@ -53,6 +53,7 @@
 #include "etst/doctest/command_args.h"  // combine_command_args()
 #include "etst/doctest/command_kind.h"  // classify_command()
 #include "etst/doctest/filter_flags.h"  // coalesce_repeated_filter_flags()
+#include "etst/doctest/no_runner_warning.h"  // NoRunnerWarning
 #include <Arduino.h>
 #include "etst/doctest/command_receiver.h"  // CommandReceiver: ARGS/BEGIN/CMD, ACK/NAK
 #include "etst/test_runner.h"
@@ -751,11 +752,14 @@ inline CommandReceiver<String>& command_receiver() {
  * command and the host resent it, so it ran twice. A host that relies on
  * READY to resend still gets one within READY_INTERVAL_MS.
  */
-inline CommandResult wait_for_command(uint32_t timeout_ms) {
+inline CommandResult wait_for_command(uint32_t timeout_ms,
+                                      bool warn_if_unanswered = false) {
     constexpr uint32_t READY_INTERVAL_MS = 1000;
     const bool wait_forever = (timeout_ms == 0);
-    uint32_t deadline = millis() + timeout_ms;
+    const uint32_t started = millis();
+    uint32_t deadline = started + timeout_ms;
     uint32_t next_ready = 0;  // send immediately on first iteration
+    NoRunnerWarning no_runner;
     CommandResult cmd_result;
     auto& receiver = command_receiver();
     while (wait_forever || millis() < deadline) {
@@ -764,6 +768,21 @@ inline CommandResult wait_for_command(uint32_t timeout_ms) {
             etst::detail::env_clear();
             etst::signal_ready();
             next_ready = millis() + READY_INTERVAL_MS;
+
+            // Nobody has answered in a long time. Most likely the project's
+            // shim is not selecting this runner at all -- a shim that imports
+            // etst inside a try and falls back on ImportError binds
+            // PlatformIO's own DoctestTestRunner, which never sends a command
+            // and says nothing about it. Mention it once and carry on waiting.
+            if (warn_if_unanswered && no_runner.tick(millis() - started)) {
+                Serial.printf(
+                    "[ETST] WARNING: no runner has answered in %lus. The host "
+                    "may not be using this library: check the project's "
+                    "test/test_custom_runner.py imports etst (an ImportError "
+                    "swallowed there binds PlatformIO's own runner, silently) "
+                    "and that platformio.ini sets test_framework = custom.\n",
+                    (unsigned long)(no_runner.grace_ms / 1000));
+            }
         }
         if (Serial.available()) {
             String raw = Serial.readStringUntil('\n');
@@ -908,7 +927,11 @@ inline void run_tests() {
         }
     }
 
-    auto cmd_result = wait_for_command(etst::config.ready_timeout_ms);
+    // Only the opening handshake warns. The idle loop below waits forever on
+    // purpose once tests are done, and warning there would be the false
+    // positive the grace period exists to avoid.
+    auto cmd_result = wait_for_command(etst::config.ready_timeout_ms,
+                                       /*warn_if_unanswered=*/true);
     run_cycle(cmd_result);
     tests_complete = true;
 }

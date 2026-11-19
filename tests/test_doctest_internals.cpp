@@ -84,6 +84,7 @@ static SerialStub Serial;
 #include <etst/doctest/command_args.h>
 #include <etst/doctest/command_kind.h>
 #include <etst/doctest/filter_flags.h>
+#include <etst/doctest/no_runner_warning.h>
 
 // Now include our header (needs String and Serial stubs above)
 // We only include the functions we need, not the full runner
@@ -1086,4 +1087,60 @@ TEST_CASE("a single filter and unrelated flags are left exactly as they were") {
     auto argv = argv_of({"test", "--ts=A", "--no-skip", "--tc=B"});
     etst::doctest::coalesce_repeated_filter_flags(argv);
     CHECK(joined(argv) == "test|--ts=A|--no-skip|--tc=B|");
+}
+
+// ─────────────────────────────────────────────────────────────────────────────
+// Saying so when no runner ever answers
+//
+// A shim that fails to import etst and swallows the ImportError binds
+// PlatformIO's own DoctestTestRunner, which speaks none of this protocol. The
+// device then announces ETST:READY to something that will never reply, and what
+// happens next depends on a project's config:
+//
+//   ready_timeout_ms == 0 (the default)  the device waits forever. Observed on
+//       hardware: READY once a second indefinitely, PIO printing "Testing..."
+//       and never returning. No component reports anything — every one of them
+//       is behaving correctly in isolation.
+//   ready_timeout_ms > 0                 the device gives up, runs its
+//       compiled-in filters, and the under-run check catches the shortfall —
+//       diagnosed, but not by name.
+//
+// One warning after a grace period names the likely cause in both. The grace
+// period is what keeps it honest: a healthy host answers on the first or
+// second READY, so a diagnostic that could fire on a good run would be worse
+// than none at all.
+// ─────────────────────────────────────────────────────────────────────────────
+
+TEST_CASE("the no-runner warning stays quiet while a host could still answer") {
+    etst::doctest::NoRunnerWarning warn{10000};
+    CHECK_FALSE(warn.tick(0));
+    CHECK_FALSE(warn.tick(1000));     // a normal host has answered by here
+    CHECK_FALSE(warn.tick(9999));
+}
+
+TEST_CASE("the no-runner warning fires exactly once") {
+    etst::doctest::NoRunnerWarning warn{10000};
+    CHECK_FALSE(warn.tick(9999));
+    CHECK(warn.tick(10000));          // the one true result
+    CHECK_FALSE(warn.tick(10001));    // never again for this wait
+    CHECK_FALSE(warn.tick(60000));
+}
+
+TEST_CASE("a wait that ends before the grace period never warns") {
+    // The healthy handshake: the host replies on the first or second READY.
+    etst::doctest::NoRunnerWarning warn{10000};
+    for (uint32_t t = 0; t <= 2000; t += 250) {
+        CAPTURE(t);
+        CHECK_FALSE(warn.tick(t));
+    }
+}
+
+TEST_CASE("a fresh wait re-arms the warning") {
+    // Each handshake is its own question. A device that warned on one boot
+    // should warn again on the next if it is still unanswered.
+    etst::doctest::NoRunnerWarning warn{10000};
+    CHECK(warn.tick(10000));
+    warn.reset();
+    CHECK_FALSE(warn.tick(0));
+    CHECK(warn.tick(10000));
 }

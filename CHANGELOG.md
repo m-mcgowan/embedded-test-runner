@@ -5,6 +5,22 @@ Follows [Keep a Changelog](https://keepachangelog.com/) conventions.
 
 ## [Unreleased]
 
+### Added
+- **The device says so when no runner ever answers it.** A project's shim that
+  imports `etst` inside a `try` and falls back on `ImportError` binds
+  PlatformIO's own `DoctestTestRunner`, which speaks none of this protocol and
+  reports nothing about it. What follows depends on `config.ready_timeout_ms`:
+  at its default of `0` the device waits forever — reproduced on hardware as
+  `ETST:READY` once a second indefinitely while PlatformIO printed "Testing..."
+  and never returned, with no component anywhere reporting a problem; with a
+  non-zero timeout the device falls back to its compiled-in filters and the
+  under-run check reports the shortfall as a count rather than a cause. After
+  10s unanswered the device now prints one warning naming the likely causes and
+  carries on waiting exactly as before. The idle loop is deliberately exempt: a
+  device waiting for more commands after `ETST_ON_DONE=wait` is waiting forever
+  on purpose, and a diagnostic that can fire on a healthy run is worse than
+  none at all.
+
 ## [0.4.2] — 2026-11-17
 
 ### Added
