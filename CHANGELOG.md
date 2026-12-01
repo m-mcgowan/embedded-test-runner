@@ -5,6 +5,8 @@ Follows [Keep a Changelog](https://keepachangelog.com/) conventions.
 
 ## [Unreleased]
 
+## [0.4.3] — 2026-11-30
+
 ### Added
 - **The device says so when no runner ever answers it.** A project's shim that
   imports `etst` inside a `try` and falls back on `ImportError` binds
