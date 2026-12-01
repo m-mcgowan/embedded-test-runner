@@ -22,6 +22,12 @@ Follows [Keep a Changelog](https://keepachangelog.com/) conventions.
   none at all.
 
 ### Fixed
+- **A sleep whose port never drops no longer waits for it to come back.** After
+  a software or watchdog reset the USB-CDC port can stay up. The runner still
+  waited the sleep time plus its padding for the port to reappear, about 5 s
+  for nothing, while the restarted device waited for a runner: long enough for
+  the device's 10 s no-runner warning to fire on a healthy run. When the port
+  never drops, the runner now resumes as soon as its 10 s drop window ends.
 - **A device that stops reading can no longer hang the host.** On ESP32-S3
   hardware a case aborted and the chip wedged with its USB port still
   enumerated, no longer draining its input. The runner caught the crash, then

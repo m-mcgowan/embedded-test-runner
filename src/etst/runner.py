@@ -1072,28 +1072,36 @@ class EmbeddedTestRunner(_BaseRunner):
             self.sleep_monitor = SleepWakeMonitor(port_path=port)
 
             # Wait for port to disappear (confirms sleep entry)
+            dropped = False
             drop_deadline = time.monotonic() + 10
             while time.monotonic() < drop_deadline:
                 self.sleep_monitor.check_port()
                 if self.sleep_monitor.state == "sleeping":
                     _echo("[runner] Port dropped — sleep confirmed")
+                    dropped = True
                     break
                 time.sleep(0.1)
             else:
+                # A reset that keeps USB up (software or watchdog) or a
+                # refused sleep leaves the port in place. Waiting for it to
+                # reappear would only hold back a device already waiting
+                # for the runner.
                 _secho("[runner] WARNING: port did not disappear — "
-                       "device may not have entered sleep", fg="yellow", err=True)
+                       "device may not have entered sleep; resuming now",
+                       fg="yellow", err=True)
 
             # Wait for port to reappear (confirms wake)
-            wake_deadline = time.monotonic() + sleep_s + padding
-            while time.monotonic() < wake_deadline:
-                self.sleep_monitor.check_port()
-                if self.sleep_monitor.state == "waking":
-                    _echo("[runner] Port reappeared — device waking")
-                    break
-                time.sleep(0.2)
-            else:
-                _secho(f"[runner] WARNING: port did not reappear within "
-                       f"{sleep_s + padding:.0f}s", fg="yellow", err=True)
+            if dropped:
+                wake_deadline = time.monotonic() + sleep_s + padding
+                while time.monotonic() < wake_deadline:
+                    self.sleep_monitor.check_port()
+                    if self.sleep_monitor.state == "waking":
+                        _echo("[runner] Port reappeared — device waking")
+                        break
+                    time.sleep(0.2)
+                else:
+                    _secho(f"[runner] WARNING: port did not reappear within "
+                           f"{sleep_s + padding:.0f}s", fg="yellow", err=True)
         else:
             # No port path available — fall back to blind wait
             time.sleep(sleep_s + padding)

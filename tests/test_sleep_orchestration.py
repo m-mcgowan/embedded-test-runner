@@ -720,3 +720,54 @@ class TestPhase2CommandFormat:
         # Must not contain wildcards around the test name
         assert "*sleep test*" not in phase2_cmd, \
             f"Phase 2 must not use wildcard wrapping, got: {phase2_cmd}"
+
+
+class _StaysAwakeMonitor:
+    """A port that never drops: a reset that keeps USB up, or no sleep at all."""
+
+    def __init__(self, port_path=None):
+        self.port_path = port_path
+        self.state = "awake"
+
+    def check_port(self):
+        pass
+
+
+class _SimClock:
+    """time.monotonic() that only moves when time.sleep() is called."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, s):
+        self.now += s
+
+
+class TestPortThatNeverDrops:
+    """A device that announced sleep but whose port never went away.
+
+    After a software or watchdog reset the USB-CDC port can stay up. Waiting
+    for it to reappear then only spends the sleep time and the padding for
+    nothing, while the restarted device sits waiting for a runner.
+    """
+
+    def test_the_runner_resumes_without_waiting_for_the_port_to_reappear(self):
+        runner = make_orchestrated_runner(MockSerial())
+        runner._port_path = "/dev/mock"
+        runner.protocol._sleep_duration_ms = 3000
+        runner.protocol._sleeping_test_name = "sleep test"
+        clock = _SimClock()
+        with patch.object(runner, "configure_sleep_padding", return_value=5.0), \
+             patch.object(runner, "_close_serial"), \
+             patch.object(runner, "_run_test_cycle") as cycle, \
+             patch("etst.runner.SleepWakeMonitor", _StaysAwakeMonitor), \
+             patch("time.sleep", side_effect=clock.sleep), \
+             patch("time.monotonic", side_effect=clock.monotonic):
+            runner._handle_sleep_resume()
+
+        cycle.assert_called_once()
+        # The 10 s drop window is spent; the 3 s sleep and 5 s padding are not.
+        assert clock.now < 10.5, f"waited {clock.now:.1f}s for a port that never left"
