@@ -30,6 +30,7 @@ import importlib.metadata
 import logging
 import os
 import secrets
+import threading
 import time
 import traceback
 
@@ -125,6 +126,16 @@ _BaseRunner = DoctestTestRunner if DoctestTestRunner is not None else TestRunner
 
 class ArgsLineTooLong(ValueError):
     """An ETST:ARGS payload does not fit a protocol line and cannot be split."""
+
+
+class DeviceStoppedReading(RuntimeError):
+    """The device stopped taking what the host writes.
+
+    A chip wedged after a crash can keep its USB port enumerated while it no
+    longer drains its receive endpoint: the host's writes fill the port's
+    buffer and then wait for it. Not a ``SerialException``, which the runner
+    takes to mean a port that went away for a deep sleep.
+    """
 
 
 # Filter flags whose value is a comma-separated pattern list, and so can be
@@ -753,6 +764,10 @@ class EmbeddedTestRunner(_BaseRunner):
                         resume_cmd += f" {self._initial_filters}"
                     self._run_test_cycle(command=resume_cmd, reset=False)
 
+        except DeviceStoppedReading as exc:
+            # Not a port gone for a deep sleep: a device that no longer reads.
+            _secho(f"[runner] ERROR: {exc}", fg="red", err=True)
+            self._add_error_case("device_stopped_reading", str(exc), exc)
         except Exception as exc:
             if serial is not None and isinstance(exc, serial.SerialException):
                 if self.protocol.state in (ProtocolState.SLEEPING, ProtocolState.RUNNING):
@@ -937,6 +952,9 @@ class EmbeddedTestRunner(_BaseRunner):
                 # Give firmware time to act before closing serial.
                 # Closing USB-CDC can trigger an ESP32-S3 reset.
                 time.sleep(1)
+            except DeviceStoppedReading as exc:
+                # The run's result stands; only the end command was lost.
+                _secho(f"[runner] WARNING: {cmd} not delivered: {exc}", fg="yellow", err=True)
             except Exception:
                 pass  # best-effort — device may have disconnected
 
@@ -1151,7 +1169,7 @@ class EmbeddedTestRunner(_BaseRunner):
             reset=should_reset,
         )
         # Flush any garbage from serial open on macOS
-        self._ser.write(b"\n")
+        self._write(b"\n")
 
     def _restart_device(self):
         """Send RESTART command and wait for device to reboot.
@@ -1255,8 +1273,7 @@ class EmbeddedTestRunner(_BaseRunner):
         else:
             lines = [*args, command]
         if self._ser and self._ser.is_open:
-            self._ser.write(b"\n")
-            self._ser.flush()
+            self._write(b"\n")
             time.sleep(self.LINE_GAP_S)
         for i, line in enumerate(lines):
             if len(format_crc(line)) + 1 > self.DEVICE_RX_BUFFER:
@@ -1275,9 +1292,50 @@ class EmbeddedTestRunner(_BaseRunner):
     def _send_command(self, command):
         """Send a command string to the device."""
         if self._ser and self._ser.is_open:
-            self._ser.write(f"{format_crc(command)}\n".encode())
-            self._ser.flush()
+            self._write(f"{format_crc(command)}\n".encode())
             _echo(f"[runner] Sent: {command}")
+
+    # Longest a write and its flush may take. A line is a few hundred bytes
+    # at most, gone in milliseconds to a device that is reading.
+    WRITE_TIMEOUT_S = 5.0
+
+    def _write(self, data):
+        """Write @p data and wait for it to leave, giving up after WRITE_TIMEOUT_S.
+
+        Raises DeviceStoppedReading when the device does not take it. The
+        port's own write timeout bounds ``write()``, but ``flush()`` waits in
+        ``tcdrain()`` with no timeout at all, and a port opened elsewhere may
+        have no write timeout either: so both run on a helper thread, and only
+        the wait for it is bounded. A thread still blocked when the wait gives
+        up is abandoned (a daemon); cancelling the write releases it where the
+        port supports that.
+        """
+        ser = self._ser
+        failed = []
+
+        def write_and_flush():
+            try:
+                ser.write(data)
+                ser.flush()
+            except Exception as exc:  # reported on the caller's thread
+                failed.append(exc)
+
+        writer = threading.Thread(target=write_and_flush, name="etst-serial-write", daemon=True)
+        writer.start()
+        writer.join(self.WRITE_TIMEOUT_S)
+        timed_out = serial is not None and failed and isinstance(failed[0], serial.SerialTimeoutException)
+        if writer.is_alive() or timed_out:
+            cancel = getattr(ser, "cancel_write", None)
+            if cancel is not None:
+                try:
+                    cancel()
+                except Exception:
+                    pass
+            raise DeviceStoppedReading(
+                f"the device took nothing the host wrote for {self.WRITE_TIMEOUT_S:g} s: "
+                f"it has stopped reading its input (wedged, with its port still up?)")
+        if failed:
+            raise failed[0]
 
     # ------------------------------------------------------------------
     # Shared helpers

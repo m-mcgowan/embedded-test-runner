@@ -21,6 +21,18 @@ Follows [Keep a Changelog](https://keepachangelog.com/) conventions.
   on purpose, and a diagnostic that can fire on a healthy run is worse than
   none at all.
 
+### Fixed
+- **A device that stops reading can no longer hang the host.** On ESP32-S3
+  hardware a case aborted and the chip wedged with its USB port still
+  enumerated, no longer draining its input. The runner caught the crash, then
+  sent its end-of-run command; the port's buffer filled and the write never
+  returned, so the run sat there for days. Reads had a 1 s timeout; writes had
+  none, and `flush()` waits in `tcdrain()` with no timeout of its own. Every
+  write and its flush now give up after 5 s. A command the device never takes
+  ends the run with an ERRORED `device_stopped_reading` case, not a deep-sleep
+  resume; a lost end-of-run command is a warning, since the run's result
+  already stands. `open_serial()` also sets a 5 s `write_timeout` on the port.
+
 ## [0.4.2] — 2026-11-17
 
 ### Added

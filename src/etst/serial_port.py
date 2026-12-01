@@ -27,7 +27,7 @@ except ImportError:
     pyserial = None
 
 
-def open_serial(port, baudrate=115200, timeout=1, reset=False, retries=5):
+def open_serial(port, baudrate=115200, timeout=1, reset=False, retries=5, write_timeout=5):
     """Open a serial port without triggering a device reset.
 
     Mirrors PlatformIO device monitor: ``serial_for_url(do_not_open=True)``
@@ -39,6 +39,9 @@ def open_serial(port, baudrate=115200, timeout=1, reset=False, retries=5):
         port: Serial port path (e.g. /dev/cu.usbmodem1424101)
         baudrate: Baud rate (default 115200)
         timeout: Read timeout in seconds (default 1)
+        write_timeout: Write timeout in seconds (default 5). Without one a
+            write to a device that has stopped reading (wedged, its USB port
+            still up) waits forever once the port's buffer is full.
         reset: If True, assert DTR/RTS to trigger device reset after open
         retries: Number of retry attempts if port not ready (USB re-enum)
 
@@ -56,6 +59,7 @@ def open_serial(port, baudrate=115200, timeout=1, reset=False, retries=5):
             ser = pyserial.serial_for_url(port, do_not_open=True)
             ser.baudrate = baudrate
             ser.timeout = timeout
+            ser.write_timeout = write_timeout
 
             # When reset=False, leave DTR/RTS as None (pyserial default).
             # This means pyserial sends NO SET_CONTROL_LINE_STATE during
