@@ -6,6 +6,22 @@ Follows [Keep a Changelog](https://keepachangelog.com/) conventions.
 ## [Unreleased]
 
 ### Fixed
+- **A batched sleep case no longer re-runs the whole batch when it wakes.**
+  Regression from 0.4.2's filter coalescing. On a post-sleep resume the host
+  replays the run's `ETST:ARGS` in front of `RUN: --wake --tc "<case>"`, so the
+  device received the session's `--tc` *and* the resume's. Before coalescing,
+  doctest kept the last flag and the resume ran the woken case alone; after it,
+  the two became a union and every case in the batch ran again ahead of the
+  woken one. Reported from hardware, where the re-run cases re-uploaded a
+  sensor image and reset counters the woken case depended on, so it woke to
+  wiped state and failed. The replay is now dropped for that one command, which
+  already names its case exactly. `RESUME_AFTER` keeps the session filter, and
+  must: "run what is left" has to stay inside the batch, so dropping it there —
+  the tempting simplification — would run every remaining test in the firmware.
+  Note this failure is quiet on an idempotent suite: the re-run cases pass and
+  the run reports success, which is why it surfaced only where re-running had
+  side effects.
+
 - **The no-runner warning no longer races a healthy resume.** It fired after
   10s unanswered, and the runner's port-drop window — how long it waits to
   decide a reset kept USB up — was also 10s. After a software reset the device

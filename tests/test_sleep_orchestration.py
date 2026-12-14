@@ -771,3 +771,156 @@ class TestPortThatNeverDrops:
         cycle.assert_called_once()
         # The 10 s drop window is spent; the 3 s sleep and 5 s padding are not.
         assert clock.now < 10.5, f"waited {clock.now:.1f}s for a port that never left"
+
+
+class TestResumeFiltering:
+    """What the host replays in front of each resume command."""
+
+    def test_resume_does_not_replay_the_session_filter(self):
+        """A woken case must run alone, not alongside the whole filtered batch.
+
+        Reported from hardware: five comma-separated --tc patterns, the last of
+        which deep-sleeps. On wake the runner sent the resume command
+        ``RUN: --wake --tc "<woken case>"`` but replayed the session's
+        ``ETST:ARGS --tc <five patterns>`` in front of it. The device folds ARGS
+        into the command, so it received two --tc flags.
+
+        That used to be harmless by accident: doctest resolves an option by
+        taking the LAST occurrence, so the inline one won and the resume ran
+        only the woken case. Coalescing repeated filter flags (added so a long
+        filter could be split across lines) made the two a union instead, so
+        every case in the batch re-ran before the woken one — re-uploading
+        firmware images and resetting counters the woken case depended on.
+
+        The resume command already carries the exact filter it needs. The
+        session's filter must not be replayed alongside it; environment args
+        still must be, since the woken case needs them.
+        """
+        mock_ser = MockSerial()
+        mock_ser.add_phase([
+            _crc("ETST:READY"),
+            _crc('ETST:CASE:START suite="S" name="sleeper"'),
+            _crc("ETST:SLEEP ms=0"),
+        ])
+        mock_ser.add_phase([
+            _crc("ETST:READY"),
+            _crc('ETST:CASE:START suite="S" name="sleeper"'),
+            _crc("ETST:DONE"),
+        ])
+        mock_ser.add_phase([
+            _crc("ETST:READY"),
+            _crc("ETST:DONE"),
+        ])
+
+        runner = make_orchestrated_runner(mock_ser)
+        open_count = 0
+
+        def mock_open_serial(reset=True):
+            nonlocal open_count
+            if open_count > 0:
+                mock_ser.reopen()
+            runner._ser = mock_ser
+            runner._port_path = "/dev/mock"
+            open_count += 1
+
+        fast_time = FastClock(start=1000.0, step=100.0)
+
+        with patch.object(runner, "configure_orchestrated", return_value=True), \
+             patch.object(runner, "configure_sleep_padding", return_value=0), \
+             patch.object(runner, "_open_serial", side_effect=mock_open_serial), \
+             patch.object(runner, "_close_serial", side_effect=lambda: mock_ser.close()), \
+             patch.dict(os.environ, {"ETST_ON_DONE": "none",
+                                     "ETST_CASE": "alpha,beta,sleeper",
+                                     "ETST_ENV_POSE": "right_side"}, clear=True), \
+             patch("etst.runner.SleepWakeMonitor", MockSleepWakeMonitor), \
+             patch("time.sleep"), \
+             patch("time.monotonic", return_value=0), \
+             patch("time.time", side_effect=fast_time):
+            runner.stage_testing()
+
+        cmds = mock_ser.get_commands()
+        resume_idx = next(i for i, c in enumerate(cmds) if "--wake" in c)
+        # Everything the device accumulates for the resume: the ARGS lines
+        # between the previous command and the resume command itself.
+        preceding = cmds[:resume_idx]
+        resume_args = [c for c in preceding if "ETST:ARGS" in c]
+        # Only the ARGS belonging to this cycle: those after the last non-ARGS
+        # line before the resume.
+        last_cmd_idx = max((i for i, c in enumerate(preceding)
+                            if "ETST:ARGS" not in c), default=-1)
+        this_cycle = [c for c in cmds[last_cmd_idx + 1:resume_idx]
+                      if "ETST:ARGS" in c]
+
+        assert not any("--tc" in a or "--ts" in a for a in this_cycle), (
+            "the session filter was replayed in front of the resume; the "
+            f"device will union it with the resume's own --tc. ARGS sent: "
+            f"{this_cycle}"
+        )
+        assert any("--env POSE=right_side" in a for a in this_cycle), (
+            "environment args must still reach the woken case. "
+            f"ARGS sent: {this_cycle}"
+        )
+
+    def test_resume_after_still_replays_the_session_filter(self):
+        """The other half, which the obvious fix would have broken.
+
+        ``RESUME_AFTER: <name>`` means "run what is left", and what is left
+        must stay inside the filtered batch. Dropping the session filter here
+        too — the tempting simplification — would run every remaining test in
+        the firmware instead of the three the user asked for. Only the --wake
+        cycle carries its own exact filter and so can do without.
+        """
+        mock_ser = MockSerial()
+        mock_ser.add_phase([
+            _crc("ETST:READY"),
+            _crc('ETST:CASE:START suite="S" name="sleeper"'),
+            _crc("ETST:SLEEP ms=0"),
+        ])
+        mock_ser.add_phase([
+            _crc("ETST:READY"),
+            _crc('ETST:CASE:START suite="S" name="sleeper"'),
+            _crc("ETST:DONE"),
+        ])
+        mock_ser.add_phase([
+            _crc("ETST:READY"),
+            _crc("ETST:DONE"),
+        ])
+
+        runner = make_orchestrated_runner(mock_ser)
+        open_count = 0
+
+        def mock_open_serial(reset=True):
+            nonlocal open_count
+            if open_count > 0:
+                mock_ser.reopen()
+            runner._ser = mock_ser
+            runner._port_path = "/dev/mock"
+            open_count += 1
+
+        fast_time = FastClock(start=1000.0, step=100.0)
+
+        with patch.object(runner, "configure_orchestrated", return_value=True), \
+             patch.object(runner, "configure_sleep_padding", return_value=0), \
+             patch.object(runner, "_open_serial", side_effect=mock_open_serial), \
+             patch.object(runner, "_close_serial", side_effect=lambda: mock_ser.close()), \
+             patch.dict(os.environ, {"ETST_ON_DONE": "none",
+                                     "ETST_CASE": "alpha,beta,sleeper"}, clear=True), \
+             patch("etst.runner.SleepWakeMonitor", MockSleepWakeMonitor), \
+             patch("time.sleep"), \
+             patch("time.monotonic", return_value=0), \
+             patch("time.time", side_effect=fast_time):
+            runner.stage_testing()
+
+        cmds = mock_ser.get_commands()
+        resume_after_idx = next(i for i, c in enumerate(cmds)
+                                if "RESUME_AFTER" in c)
+        preceding = cmds[:resume_after_idx]
+        last_cmd_idx = max((i for i, c in enumerate(preceding)
+                            if "ETST:ARGS" not in c), default=-1)
+        this_cycle = [c for c in cmds[last_cmd_idx + 1:resume_after_idx]
+                      if "ETST:ARGS" in c]
+
+        assert any("--tc alpha,beta,sleeper" in a for a in this_cycle), (
+            "RESUME_AFTER must keep the session filter, or it runs every "
+            f"remaining test rather than the batch. ARGS sent: {this_cycle}"
+        )

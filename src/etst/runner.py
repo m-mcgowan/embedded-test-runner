@@ -232,6 +232,32 @@ def split_args_payload_for_device(payload, budget, device_proto):
     return split_args_payload(payload, budget)
 
 
+# Filter flags carried in an ETST:ARGS line. The device folds every ARGS line
+# into the command, so replaying these in front of a command that already
+# carries its own filter gives the device two of them -- and since
+# filter_flags.h coalesces repeated flags, it runs their union.
+_FILTER_ARG_FLAGS = (
+    "--tc", "--test-case", "--tce", "--test-case-exclude",
+    "--ts", "--test-suite", "--tse", "--test-suite-exclude",
+)
+
+
+def without_filter_args(args_lines):
+    """Drop filter flags from ARGS, keeping everything else (notably --env).
+
+    For a command that states its own filter exactly, such as the post-wake
+    `RUN: --wake --tc "<case>"`. Anything that is not a filter is kept: the
+    woken case still needs the run's environment.
+    """
+    kept = []
+    for line in args_lines:
+        flag = line.split(" ", 1)[0]
+        if flag in _FILTER_ARG_FLAGS:
+            continue
+        kept.append(line)
+    return kept
+
+
 class EmbeddedTestRunner(_BaseRunner):
     """PlatformIO test runner with crash detection and disconnect handling.
 
@@ -788,7 +814,8 @@ class EmbeddedTestRunner(_BaseRunner):
             if not self.test_suite.is_finished():
                 self.test_suite.on_finish()
 
-    def _run_test_cycle(self, command, reset=True, skip_post_test=False):
+    def _run_test_cycle(self, command, reset=True, skip_post_test=False,
+                        replay_filters=True):
         """Run one test cycle: open serial, wait for READY, send command, process."""
         self.protocol.reset()
         self._line_buf = ""
@@ -831,7 +858,10 @@ class EmbeddedTestRunner(_BaseRunner):
                 else:
                     _echo("[runner] No sign the device took the command — resending")
                 proto = self.protocol.device_proto
-                self._send_configuration(getattr(self, '_args_lines', []), command,
+                args_lines = getattr(self, '_args_lines', [])
+                if not replay_filters:
+                    args_lines = without_filter_args(args_lines)
+                self._send_configuration(args_lines, command,
                                          txn_id=txn_id if proto >= 2 else None)
                 self.protocol.command_sent(txn_id=txn_id if proto >= 2 else "")
 
@@ -1119,7 +1149,15 @@ class EmbeddedTestRunner(_BaseRunner):
             # skip_post_test: don't send SLEEP/RESTART after Phase 2.
             # The host stays in control — it will send RESUME_AFTER
             # directly through the device's idle_loop.
-            self._run_test_cycle(command=filter_cmd, reset=False, skip_post_test=True)
+            # replay_filters=False: filter_cmd already names the woken case
+            # exactly. Replaying the session's --tc as well would give the
+            # device two filters, which it unions, so the whole batch would
+            # re-run ahead of the woken case and trample the state it slept
+            # on. RESUME_AFTER afterwards still needs the session filter --
+            # "what is left" must stay inside the batch -- so this is set
+            # only here.
+            self._run_test_cycle(command=filter_cmd, reset=False,
+                                 skip_post_test=True, replay_filters=False)
         except Exception as exc:
             if serial is not None and isinstance(exc, serial.SerialException):
                 _echo("[runner] Port not ready, waiting 5s more...")
