@@ -6,6 +6,23 @@ Follows [Keep a Changelog](https://keepachangelog.com/) conventions.
 ## [Unreleased]
 
 ### Fixed
+- **A native environment no longer breaks.** `configure_orchestrated()`
+  returned True whatever the platform, so a `platform = native` environment
+  took the orchestrated path, asked a boardless environment for its board to
+  resolve a serial port, and died with `KeyError: 'board'` before reporting
+  anything. Orchestration now requires an embedded platform. Separately, the
+  line-callback override never forwarded to PlatformIO's runner despite its
+  own docstring saying PlatformIO does the echoing and parsing, so a native
+  run printed no test output at all; it forwards now. Note what is *not* ours:
+  PlatformIO reports a native doctest run as `SKIPPED` with "0 test cases"
+  even when doctest prints its passes — its own `DoctestTestRunner` does the
+  same on the same project with this library absent.
+
+- **A resume that finds nothing left says so.** When the sleeping case is the
+  last of a batch, the trailing `RESUME_AFTER` reports "0 to run", which reads
+  like a run that selected nothing rather than an answered question. It now
+  prints "Nothing left to run after: <case>".
+
 - **A batched sleep case no longer re-runs the whole batch when it wakes.**
   Regression from 0.4.2's filter coalescing. On a post-sleep resume the host
   replays the run's `ETST:ARGS` in front of `RUN: --wake --tc "<case>"`, so the

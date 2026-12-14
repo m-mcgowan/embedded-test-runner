@@ -106,6 +106,12 @@ def install_pio_mocks():
         def teardown(self):
             pass
 
+        def on_testing_line_output(self, line):
+            # PIO's real base echoes the line and parses results from it.
+            # Modelled as a no-op so the runner can forward to it, which is
+            # what makes a native run print anything at all.
+            pass
+
     pio_test_runners_base = MagicMock()
     pio_test_runners_base.TestRunnerBase = MockTestRunnerBase
 

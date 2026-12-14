@@ -924,3 +924,59 @@ class TestResumeFiltering:
             "RESUME_AFTER must keep the session filter, or it runs every "
             f"remaining test rather than the batch. ARGS sent: {this_cycle}"
         )
+
+    def test_a_resume_that_finds_nothing_left_says_so(self):
+        """The trailing RESUME_AFTER cycle reads like a run that selected nothing.
+
+        When the sleeping case is the last one in the batch, the runner still
+        sends RESUME_AFTER and the device answers "total=N skip=N run=0". The
+        cycle is harmless, but "0 to run" after a passing run invites the
+        reader to think something was missed. Say what actually happened.
+        """
+        mock_ser = MockSerial()
+        mock_ser.add_phase([
+            _crc("ETST:READY"),
+            _crc('ETST:CASE:START suite="S" name="sleeper"'),
+            _crc("ETST:SLEEP ms=0"),
+        ])
+        mock_ser.add_phase([
+            _crc("ETST:READY"),
+            _crc('ETST:CASE:START suite="S" name="sleeper"'),
+            _crc("ETST:DONE"),
+        ])
+        mock_ser.add_phase([
+            _crc("ETST:READY"),
+            _crc("ETST:COUNTS total=3 skip=3 run=0"),
+            _crc("ETST:DONE"),
+        ])
+
+        runner = make_orchestrated_runner(mock_ser)
+        open_count = 0
+
+        def mock_open_serial(reset=True):
+            nonlocal open_count
+            if open_count > 0:
+                mock_ser.reopen()
+            runner._ser = mock_ser
+            runner._port_path = "/dev/mock"
+            open_count += 1
+
+        fast_time = FastClock(start=1000.0, step=100.0)
+        printed = []
+
+        with patch.object(runner, "configure_orchestrated", return_value=True), \
+             patch.object(runner, "configure_sleep_padding", return_value=0), \
+             patch.object(runner, "_open_serial", side_effect=mock_open_serial), \
+             patch.object(runner, "_close_serial", side_effect=lambda: mock_ser.close()), \
+             patch.dict(os.environ, {"ETST_ON_DONE": "none"}, clear=True), \
+             patch("etst.runner.SleepWakeMonitor", MockSleepWakeMonitor), \
+             patch("etst.runner._echo", side_effect=lambda *a, **k: printed.append(a[0] if a else "")), \
+             patch("time.sleep"), \
+             patch("time.monotonic", return_value=0), \
+             patch("time.time", side_effect=fast_time):
+            runner.stage_testing()
+
+        assert any("Nothing left to run after" in line for line in printed), (
+            "a resume that selected nothing should say so rather than leave "
+            f"'0 to run' to be interpreted. Printed: {printed[-6:]}"
+        )

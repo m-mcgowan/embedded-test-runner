@@ -390,9 +390,18 @@ class EmbeddedTestRunner(_BaseRunner):
         """Return True to use orchestrated mode (stage_testing override).
 
         When True, the runner owns the serial connection and implements
-        the READY/RUN/DONE bidirectional protocol. When False (default),
-        PIO owns serial and the runner only processes line output.
+        the READY/RUN/DONE bidirectional protocol. When False, PIO owns
+        serial and the runner only processes line output.
+
+        False on a platform with nothing attached. Orchestration means owning
+        a serial port, and a native environment has neither a port nor a
+        board to resolve one from — asking for it raised KeyError: 'board'
+        and failed the run before a single test was reported.
         """
+        platform = getattr(self, "platform", None)
+        is_embedded = getattr(platform, "is_embedded", None)
+        if callable(is_embedded) and not is_embedded():
+            return False
         return True
 
     def configure_sleep_padding(self) -> float:
@@ -524,6 +533,13 @@ class EmbeddedTestRunner(_BaseRunner):
         # Report failures when ETST:DONE transitions to FINISHED
         if self.protocol.state == ProtocolState.FINISHED and prev_state != ProtocolState.FINISHED:
             self._report_test_failures()
+
+        # Hand the line on. PlatformIO echoes it and parses results from it,
+        # as the docstring above says — but only if it is given the line.
+        # Overriding without forwarding meant a native run printed nothing.
+        # The orchestrated path forwards separately, from _on_serial_data,
+        # and does not reach this method.
+        super().on_testing_line_output(line)
 
     # ------------------------------------------------------------------
     # Orchestrated mode (runner owns serial)
@@ -789,6 +805,13 @@ class EmbeddedTestRunner(_BaseRunner):
                     if self._initial_filters:
                         resume_cmd += f" {self._initial_filters}"
                     self._run_test_cycle(command=resume_cmd, reset=False)
+
+                    # When the sleeping case was the last of the batch there is
+                    # nothing after it, and the cycle reports "0 to run". That is
+                    # the right answer to the question asked, but read on its own
+                    # it looks like a run that selected nothing, so say which.
+                    if self.protocol.test_run == 0:
+                        _echo(f"[runner] Nothing left to run after: {sleep_test}")
 
         except DeviceStoppedReading as exc:
             # Not a port gone for a deep sleep: a device that no longer reads.
