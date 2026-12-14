@@ -5,6 +5,20 @@ Follows [Keep a Changelog](https://keepachangelog.com/) conventions.
 
 ## [Unreleased]
 
+### Fixed
+- **The no-runner warning no longer races a healthy resume.** It fired after
+  10s unanswered, and the runner's port-drop window — how long it waits to
+  decide a reset kept USB up — was also 10s. After a software reset the device
+  starts counting unanswered `ETST:READY` lines while the host is still inside
+  that window, so the only thing separating the two was however long the board
+  took to boot. On hardware the warning duly appeared on a healthy run (see
+  0.4.3's sleep fix, which shortened the host's wait and stopped it firing).
+  The device now waits 30s, and `tests/test_warning_margin.py` reads the C++
+  default out of the header and fails if it ever drops below three times the
+  host's window — neither language can see the other's constant, so that test
+  is the only place the relationship is written down. Waiting longer costs
+  nothing: the warning is for a run that will never proceed at all.
+
 ## [0.4.3] — 2026-11-30
 
 ### Added

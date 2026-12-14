@@ -1073,7 +1073,7 @@ class EmbeddedTestRunner(_BaseRunner):
 
             # Wait for port to disappear (confirms sleep entry)
             dropped = False
-            drop_deadline = time.monotonic() + 10
+            drop_deadline = time.monotonic() + self.PORT_DROP_WINDOW_S
             while time.monotonic() < drop_deadline:
                 self.sleep_monitor.check_port()
                 if self.sleep_monitor.state == "sleeping":
@@ -1249,6 +1249,15 @@ class EmbeddedTestRunner(_BaseRunner):
     # device fell back to its compiled-in filters (the whole suite ran).
     LINE_GAP_S = 0.05
     DEVICE_RX_BUFFER = 256
+
+    # How long to wait for the port to disappear before concluding a reset
+    # kept USB up. The device's no-runner warning must stay well clear of
+    # this: after a software reset the device starts its own unanswered-READY
+    # clock while we burn this window, and the two firing together put a
+    # scary warning on a perfectly healthy run. See
+    # include/etst/doctest/no_runner_warning.h, and the margin test in
+    # tests/test_warning_margin.py that holds the two apart.
+    PORT_DROP_WINDOW_S = 10
 
     def _send_configuration(self, args_lines, command, txn_id=None):
         """Send the ETST:ARGS lines then the command, one line at a time.

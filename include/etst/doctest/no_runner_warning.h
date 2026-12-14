@@ -47,7 +47,21 @@ namespace doctest {
 /// @brief Fires once when a handshake has gone unanswered for too long.
 struct NoRunnerWarning {
     /// How long an unanswered wait runs before it is worth mentioning.
-    uint32_t grace_ms = 10000;
+    ///
+    /// Comfortably longer than any wait a healthy host can impose before its
+    /// first command. The binding one is the runner's port-drop window
+    /// (`EmbeddedTestRunner.PORT_DROP_WINDOW_S`, 10s): after a software reset
+    /// the USB port can stay up, so the host spends that window deciding the
+    /// device never slept while the rebooted device is already counting
+    /// unanswered READYs here. Both were 10s once, separated only by boot
+    /// time, and the warning fired on a healthy run on hardware — exactly the
+    /// false positive this grace period exists to prevent. A longer wait costs
+    /// nothing: the case this warns about is a run that will never proceed at
+    /// all, so arriving 20s later changes nothing about it.
+    ///
+    /// `tests/test_warning_margin.py` holds the two numbers apart; neither
+    /// language can see the other's.
+    uint32_t grace_ms = 30000;
     /// Whether this wait has already said its piece.
     bool warned = false;
 
