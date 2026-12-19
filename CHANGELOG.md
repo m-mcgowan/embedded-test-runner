@@ -6,6 +6,24 @@ Follows [Keep a Changelog](https://keepachangelog.com/) conventions.
 ## [Unreleased]
 
 ### Fixed
+- **A failing case with no test suite is no longer reported as passing.** A
+  `TEST_CASE` declared outside any `TEST_SUITE` that failed an assertion came
+  out PASSED, with a separate FAILED case named `unknown` beside it: the run
+  was green for that test, red for a test that does not exist, and one case
+  too long. Three defects on the same seam. `current_test_full` returned `""`
+  whenever the suite was empty, so a suiteless case had no identity there
+  while `completed_tests` recorded it under its bare name — the failure was
+  filed against `unknown` and the real case, carrying none, was re-added as
+  passed; it now falls back to the bare name, the rule `completed_tests`
+  already used. An empty `suite=` on `CASE:START` was read as "unchanged"
+  rather than "no suite", so a standalone case inherited the previous case's
+  suite name — doctest leaves the field empty for such a case and the device
+  emits it either way, while a genuinely absent key still leaves it untouched.
+  And a PASSED entry and a FAILED entry for the same test both survived
+  reconciliation; failure now takes precedence. That last one is independent
+  of the suite question: it hit any test PlatformIO's parser recorded as
+  passing while the runner had tracked an assertion failure against it.
+
 - **A native environment no longer breaks.** `configure_orchestrated()`
   returned True whatever the platform, so a `platform = native` environment
   took the orchestrated path, asked a boardless environment for its board to
