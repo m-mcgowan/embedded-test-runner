@@ -945,3 +945,96 @@ class TestConfigurationPacing:
             format_crc("ETST:ARGS --env A=1") + "\n",
             format_crc("ETST:CMD id=0a1b2c3d RUN") + "\n",
         ]
+
+
+class TestCaseIdentityAttribution:
+    """A failing test must be reported under its own name.
+
+    Three defects conspired to report a *failing* suiteless TEST_CASE as
+    PASSED, alongside a phantom FAILED case called "unknown":
+
+      1. ``current_test_full`` returned "" whenever the suite was empty,
+         even though a case was plainly running. Failures were then filed
+         under the literal name "unknown".
+      2. ``completed_tests`` records a suiteless case under its bare name,
+         so the real case had no failure against it and was re-added as
+         PASSED.
+      3. An empty ``suite=`` on CASE:START was treated as *absent*, so a
+         suiteless case inherited the previous case's suite name.
+
+    The device always emits ``suite="..."``; doctest leaves it empty for a
+    TEST_CASE declared outside any TEST_SUITE.
+    """
+
+    def _feed(self, runner, line):
+        # CASE:START is only tracked once the protocol is past the
+        # READY/configure handshake.
+        runner.protocol._state = ProtocolState.RUNNING
+        runner.protocol.feed(line)
+
+    def test_suiteless_case_is_named_not_unknown(self):
+        runner = make_runner()
+        self._feed(runner, msg_case_start("", "standalone case"))
+
+        assert runner.protocol.current_test_full == "standalone case", (
+            "A TEST_CASE outside any TEST_SUITE has no suite prefix, but it "
+            "still has an identity. current_test_full returned "
+            f"{runner.protocol.current_test_full!r}, so its failures get "
+            'filed under "unknown".'
+        )
+
+    def test_empty_suite_does_not_inherit_previous(self):
+        runner = make_runner()
+        self._feed(runner, msg_case_start("Suite A", "first"))
+        self._feed(runner, msg_case_start("", "standalone"))
+
+        assert runner.protocol.current_test_suite == "", (
+            "An empty suite= on CASE:START means 'no suite', not 'unchanged'. "
+            f"Got {runner.protocol.current_test_suite!r} — the previous "
+            "case's suite leaked into a standalone case."
+        )
+        assert runner.protocol.current_test_full == "standalone"
+
+    def test_failing_suiteless_case_is_not_reported_passed(self):
+        """End to end: the real defect. A suiteless case that fails an
+        assertion must come out FAILED under its own name, with no
+        "unknown" phantom and no PASSED entry for the same test."""
+        runner = make_runner()
+        self._feed(runner, msg_case_start("", "standalone"))
+        runner.on_testing_line_output("test.cpp:42: ERROR: CHECK(x == 1) is NOT correct!\n")
+
+        runner._report_test_failures()
+        runner._ensure_test_results()
+
+        by_name = {c.name: c.status for c in runner.test_suite.cases}
+        assert "unknown" not in by_name, (
+            f'Phantom "unknown" case present: {by_name}'
+        )
+        assert by_name.get("standalone") == MockTestStatus.FAILED, (
+            f"The failing case was not reported as FAILED: {by_name}"
+        )
+        assert len(runner.test_suite.cases) == 1, (
+            f"Expected exactly one case, got {by_name}"
+        )
+
+    def test_failure_takes_precedence_over_passed_entry(self):
+        """When PIO's parser has already recorded a PASSED entry for a test
+        that we tracked an assertion failure against, the suite must end up
+        with one entry for it, FAILED — not one of each."""
+        from platformio.test.result import TestCase
+
+        runner = make_runner()
+        runner.protocol._completed_tests = ["Suite/t"]
+        runner.test_suite.cases.append(
+            TestCase(name="Suite/t", status=MockTestStatus.PASSED)
+        )
+        runner._test_failures["Suite/t"] = ["CHECK(x) is NOT correct!"]
+
+        runner._report_test_failures()
+        runner._ensure_test_results()
+
+        entries = [(c.name, c.status) for c in runner.test_suite.cases]
+        assert len(entries) == 1, (
+            f"Same test counted twice, once PASSED and once FAILED: {entries}"
+        )
+        assert entries[0] == ("Suite/t", MockTestStatus.FAILED)

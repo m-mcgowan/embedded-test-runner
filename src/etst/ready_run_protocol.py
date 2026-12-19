@@ -170,10 +170,16 @@ class ReadyRunProtocol:
         # Track test names for sleep attribution and resume-after
         if parsed.tag == "CASE:START":
             payload = parse_payload(parsed.payload_str)
-            suite = payload.get("suite", "")
+            suite = payload.get("suite")
             name = payload.get("name", "")
             timeout = payload.get("timeout", "")
-            if suite and isinstance(suite, str):
+            # An *empty* suite= means "this case has no suite" — doctest
+            # leaves TestCaseData::m_test_suite empty for a TEST_CASE
+            # declared outside any TEST_SUITE, and the device emits the
+            # field either way. Treating empty as "unchanged" let the
+            # previous case's suite leak onto a standalone one. A suite
+            # key that is genuinely absent still leaves it untouched.
+            if isinstance(suite, str):
                 self._current_test_suite = suite
             if name and isinstance(name, str):
                 self._current_test_name = name
@@ -369,10 +375,20 @@ class ReadyRunProtocol:
 
     @property
     def current_test_full(self) -> str:
-        """Full test identifier (suite/name)."""
-        if self._current_test_suite and self._current_test_name:
+        """Full test identifier: ``suite/name``, or just ``name`` when the
+        case is declared outside any TEST_SUITE.
+
+        This must use the same rule as the one that fills
+        ``completed_tests``. It once returned "" whenever the suite was
+        empty, so a suiteless case had no identity here while it had one
+        there: its assertion failures were filed under the literal name
+        "unknown" and the case itself was re-added as PASSED.
+        """
+        if not self._current_test_name:
+            return ""
+        if self._current_test_suite:
             return f"{self._current_test_suite}/{self._current_test_name}"
-        return ""
+        return self._current_test_name
 
     @property
     def is_busy(self) -> bool:

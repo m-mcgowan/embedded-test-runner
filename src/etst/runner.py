@@ -1494,11 +1494,25 @@ class EmbeddedTestRunner(_BaseRunner):
 
         completed = set(self.protocol.completed_tests)
 
+        # Names we know failed: either an entry already carries a
+        # non-PASSED status, or we tracked an assertion failure against
+        # the name. A PASSED entry for such a name is stale — PIO's
+        # parser and our own failure tracking both saw the same test, and
+        # keeping both counted it twice and reported it green as well as
+        # red. Failure wins.
+        failed_names = {
+            c.name for c in self.test_suite.cases
+            if c.name and c.status != TestStatus.PASSED
+        }
+        failed_names.update(self._test_failures)
+
         def keep(c):
             if not c.name or not c.name.strip():
                 return False  # phantom
             if c.status != TestStatus.PASSED:
                 return True   # preserve diagnostics
+            if c.name in failed_names:
+                return False  # superseded by the failure for the same test
             # Trust the protocol: only keep PASSED entries that name a
             # known TEST_CASE. Subcase-iteration entries (e.g. "p/sub1"
             # when completed_tests has only "p") get dropped here.
