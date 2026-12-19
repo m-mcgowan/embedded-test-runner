@@ -5,6 +5,8 @@ Follows [Keep a Changelog](https://keepachangelog.com/) conventions.
 
 ## [Unreleased]
 
+## [0.4.4] — 2026-12-19
+
 ### Fixed
 - **A failing case with no test suite is no longer reported as passing.** A
   `TEST_CASE` declared outside any `TEST_SUITE` that failed an assertion came
