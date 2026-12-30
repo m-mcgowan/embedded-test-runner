@@ -5,6 +5,23 @@ Follows [Keep a Changelog](https://keepachangelog.com/) conventions.
 
 ## [Unreleased]
 
+### Fixed
+- **A case that fails on purpose no longer fails the run.** doctest settles
+  `should_fail`, `may_fail` and `expected_failures(n)` itself, but it prints
+  the `ERROR:` lines for the assertions involved *first* and gives its verdict
+  after. The runner scrapes those lines, so a case that failed exactly as it
+  was decorated to was counted as failed: doctest ended with "1 passed, 0
+  failed | Status: SUCCESS!" while the runner reported one failure and exited
+  1. A good run never showed zero failures, which meant reading every log by
+  hand to check that the one failure was the expected one — and a real failure
+  looked just like it. doctest's verdict now wins, in both directions: the
+  three lines that clear a case ("...marking it as not failed") drop the
+  tracked failure and override a FAILED entry PlatformIO's own parser may have
+  added from the same `ERROR:` lines, and the two that condemn one
+  ("...marking it as failed") record a failure even though no `ERROR:` line is
+  printed at all — a `should_fail` case that did not fail emits nothing else
+  for the runner to see.
+
 ## [0.4.4] — 2026-12-19
 
 ### Fixed

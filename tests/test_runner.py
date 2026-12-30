@@ -1038,3 +1038,125 @@ class TestCaseIdentityAttribution:
             f"Same test counted twice, once PASSED and once FAILED: {entries}"
         )
         assert entries[0] == ("Suite/t", MockTestStatus.FAILED)
+
+
+class TestDoctestSelfSettledVerdicts:
+    """doctest settles `should_fail`, `may_fail` and `expected_failures(n)`
+    itself, *after* printing the ERROR: lines for the assertions involved.
+
+    The runner scrapes those ERROR: lines to track failures, so a case that
+    failed exactly as it was decorated to was counted as failed: a good run
+    never showed zero failures, and a real failure looked just like the
+    expected one. doctest's own verdict has to win, in both directions —
+    it also condemns a `should_fail` case that did *not* fail, which emits
+    no ERROR: line at all for the runner to see.
+
+    Verdict strings are doctest's, from its ConsoleReporter
+    (tests/doctest/doctest.h).
+    """
+
+    EXONERATING = [
+        "Failed as expected so marking it as not failed",
+        "Allowed to fail so marking it as not failed",
+        "Failed exactly 2 times as expected so marking it as not failed!",
+    ]
+    CONDEMNING = [
+        "Should have failed but didn't! Marking it as failed!",
+        "Didn't fail exactly 2 times so marking it as failed!",
+    ]
+
+    def _run_case(self, runner, name, lines):
+        runner.protocol._state = ProtocolState.RUNNING
+        runner.protocol.feed(msg_case_start("Suite", name))
+        for line in lines:
+            runner.on_testing_line_output(line + "\n")
+
+    def test_expected_failure_is_not_counted_failed(self):
+        for verdict in self.EXONERATING:
+            runner = make_runner()
+            self._run_case(runner, "deliberate", [
+                "test.cpp:12: ERROR: CHECK(0 == 1) is NOT correct!",
+                verdict,
+            ])
+            runner._report_test_failures()
+            runner._ensure_test_results()
+
+            assert "Suite/deliberate" not in runner._test_failures, (
+                f"After {verdict!r} the case is still tracked as failed."
+            )
+            by_name = {c.name: c.status for c in runner.test_suite.cases}
+            assert by_name.get("Suite/deliberate") == MockTestStatus.PASSED, (
+                f"After {verdict!r} the suite says {by_name}."
+            )
+
+    def test_unmet_expectation_is_counted_failed(self):
+        """No ERROR: line is printed in this case — doctest's verdict is the
+        only evidence the runner gets."""
+        for verdict in self.CONDEMNING:
+            runner = make_runner()
+            self._run_case(runner, "deliberate", [verdict])
+            runner._report_test_failures()
+            runner._ensure_test_results()
+
+            by_name = {c.name: c.status for c in runner.test_suite.cases}
+            assert by_name.get("Suite/deliberate") == MockTestStatus.FAILED, (
+                f"After {verdict!r} the suite says {by_name}."
+            )
+
+    def test_exoneration_is_scoped_to_its_own_case(self):
+        """A later genuine failure must not be swept up by an earlier case's
+        exoneration."""
+        runner = make_runner()
+        self._run_case(runner, "deliberate", [
+            "test.cpp:12: ERROR: CHECK(0 == 1) is NOT correct!",
+            "Failed as expected so marking it as not failed",
+        ])
+        self._run_case(runner, "genuine", [
+            "test.cpp:40: ERROR: CHECK(x) is NOT correct!",
+        ])
+        runner._report_test_failures()
+        runner._ensure_test_results()
+
+        by_name = {c.name: c.status for c in runner.test_suite.cases}
+        assert by_name.get("Suite/deliberate") == MockTestStatus.PASSED
+        assert by_name.get("Suite/genuine") == MockTestStatus.FAILED, (
+            f"The genuine failure was lost: {by_name}"
+        )
+
+    def test_runner_summary_excludes_expected_failure(self):
+        """The '[runner] N ran | N passed | N failed' line reads from
+        _test_failures directly, so it has to agree with the suite."""
+        runner = make_runner()
+        self._run_case(runner, "deliberate", [
+            "test.cpp:12: ERROR: CHECK(0 == 1) is NOT correct!",
+            "Failed as expected so marking it as not failed",
+        ])
+        assert list(runner._test_failures) == [], (
+            f"Summary would report a failure: {runner._test_failures}"
+        )
+
+    def test_exoneration_overrides_pio_parsers_own_failed_entry(self):
+        """PIO's DoctestTestCaseParser reads the same ERROR: lines and may
+        add its own FAILED entry, which never passes through
+        _test_failures. doctest's verdict has to outrank that too."""
+        from platformio.test.result import TestCase
+
+        runner = make_runner()
+        runner.protocol._state = ProtocolState.RUNNING
+        runner.protocol.feed(msg_case_start("Suite", "deliberate"))
+        runner.test_suite.cases.append(TestCase(
+            name="Suite/deliberate",
+            status=MockTestStatus.FAILED,
+            message="CHECK(0 == 1) is NOT correct!",
+        ))
+        runner.on_testing_line_output(
+            "Failed as expected so marking it as not failed\n"
+        )
+
+        runner._report_test_failures()
+        runner._ensure_test_results()
+
+        by_name = {c.name: c.status for c in runner.test_suite.cases}
+        assert by_name.get("Suite/deliberate") == MockTestStatus.PASSED, (
+            f"PIO's own FAILED entry survived doctest's verdict: {by_name}"
+        )

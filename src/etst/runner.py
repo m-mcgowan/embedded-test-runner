@@ -319,6 +319,12 @@ class EmbeddedTestRunner(_BaseRunner):
         # so we parse assertion failures ourselves.
         self._test_failures: dict[str, list[str]] = {}
 
+        # Cases doctest itself exonerated: should_fail / may_fail /
+        # expected_failures(n) that came out as decorated. doctest prints
+        # the ERROR: lines first and only then gives its verdict, so a
+        # case that failed exactly as intended has to be un-failed here.
+        self._expected_failures: set[str] = set()
+
         # Sleep/wake monitoring via port disappearance (USB-CDC)
         self.sleep_monitor = SleepWakeMonitor()
 
@@ -1426,13 +1432,21 @@ class EmbeddedTestRunner(_BaseRunner):
             self.memory_tracker.set_current_test(test_full)
 
     def _check_assertion_failure(self, line):
-        """Track doctest assertion failures for the current test.
+        """Track doctest's verdict on the current test.
 
         PIO's DoctestTestCaseParser may not run in orchestrated mode (it
         depends on DoctestTestRunner being the base class, which varies by
         PIO version). We detect failures ourselves by matching doctest's
         error output format: ``file.cpp:42: ERROR: CHECK(...) ...``
+
+        An ERROR: line is evidence, not a verdict. For a case decorated
+        ``should_fail``, ``may_fail`` or ``expected_failures(n)``, doctest
+        settles the matter itself and says so on the line after — in
+        either direction. Its word is final, so check for it first.
         """
+        if self._check_doctest_verdict(line):
+            return
+
         # doctest error format: "path:line: ERROR:" or "path:line: FATAL ERROR:"
         for token in (": FATAL ERROR:", ": ERROR:"):
             idx = line.find(token)
@@ -1443,6 +1457,40 @@ class EmbeddedTestRunner(_BaseRunner):
                     self._test_failures[test_name] = []
                 self._test_failures[test_name].append(msg)
                 return
+
+    # doctest's ConsoleReporter settles should_fail / may_fail /
+    # expected_failures(n) at the end of the case and prints one of five
+    # lines. Three clear the case, two condemn it; the two groups are
+    # distinguished by the word "not", and no other doctest output uses
+    # these phrases. Matched as substrings because the lines are wrapped
+    # in ANSI colour.
+    _VERDICT_NOT_FAILED = "marking it as not failed"
+    _VERDICT_FAILED = "marking it as failed"
+
+    def _check_doctest_verdict(self, line):
+        """Apply doctest's own verdict on the current case, if the line is one.
+
+        Returns True if the line was a verdict and has been handled.
+
+        This has to work in both directions. A ``should_fail`` case that
+        did fail printed ERROR: lines we already recorded, so clearing it
+        means forgetting them. A ``should_fail`` case that did *not* fail
+        printed no ERROR: line at all — the verdict is the only evidence
+        the runner ever sees that something is wrong.
+        """
+        lowered = line.lower()
+        name = self.protocol.current_test_full
+        if self._VERDICT_NOT_FAILED in lowered:
+            if name:
+                self._test_failures.pop(name, None)
+                self._expected_failures.add(name)
+            return True
+        if self._VERDICT_FAILED in lowered:
+            if name:
+                self._expected_failures.discard(name)
+                self._test_failures.setdefault(name, []).append(line.strip())
+            return True
+        return False
 
     def _report_test_failures(self):
         """Add FAILED test cases to the suite for any tracked assertion failures.
@@ -1505,12 +1553,17 @@ class EmbeddedTestRunner(_BaseRunner):
             if c.name and c.status != TestStatus.PASSED
         }
         failed_names.update(self._test_failures)
+        # doctest cleared these itself, whatever PIO's parser made of the
+        # ERROR: lines that preceded its verdict.
+        failed_names -= self._expected_failures
 
         def keep(c):
             if not c.name or not c.name.strip():
                 return False  # phantom
             if c.status != TestStatus.PASSED:
-                return True   # preserve diagnostics
+                # An exonerated case keeps no failure entry: doctest's
+                # verdict outranks the diagnostics it printed first.
+                return c.name not in self._expected_failures
             if c.name in failed_names:
                 return False  # superseded by the failure for the same test
             # Trust the protocol: only keep PASSED entries that name a
