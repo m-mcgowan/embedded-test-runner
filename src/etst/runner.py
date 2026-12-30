@@ -1569,8 +1569,20 @@ class EmbeddedTestRunner(_BaseRunner):
             # Trust the protocol: only keep PASSED entries that name a
             # known TEST_CASE. Subcase-iteration entries (e.g. "p/sub1"
             # when completed_tests has only "p") get dropped here.
-            return not completed or c.name in completed
+            if completed and c.name not in completed:
+                return False
+            # One PASSED entry per test. A case that sleeps or restarts
+            # runs in two cycles and PIO's parser can emit an entry for
+            # each, so its total ran ahead of completed_tests — which
+            # dedupes — by one per such case. The key is the entry name,
+            # which carries the suite: a case name reused in two
+            # TEST_SUITEs is two different tests and both must survive.
+            if c.name in seen_passed:
+                return False
+            seen_passed.add(c.name)
+            return True
 
+        seen_passed: set[str] = set()
         self.test_suite.cases[:] = [c for c in self.test_suite.cases if keep(c)]
 
         existing = {c.name for c in self.test_suite.cases}

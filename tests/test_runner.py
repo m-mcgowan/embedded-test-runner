@@ -1160,3 +1160,66 @@ class TestDoctestSelfSettledVerdicts:
         assert by_name.get("Suite/deliberate") == MockTestStatus.PASSED, (
             f"PIO's own FAILED entry survived doctest's verdict: {by_name}"
         )
+
+
+class TestResumedCaseCountedOnce:
+    """A case that sleeps or restarts runs in two cycles, and PlatformIO's
+    parser can emit an entry per cycle under the same name.
+
+    `protocol.completed_tests` dedupes, so the runner's own
+    '[runner] N ran' line stays right. The suite handed to PlatformIO did
+    not: `_ensure_test_results` kept every PASSED entry whose name was in
+    completed_tests, identical names included, so PlatformIO's total ran
+    ahead of the runner's by one per resumed case.
+
+    Reported downstream as a 619 vs 609 gap on a 619-case firmware run.
+    """
+
+    def test_two_passed_entries_for_one_resumed_case_collapse(self):
+        from platformio.test.result import TestCase
+
+        runner = make_runner()
+        runner.protocol._completed_tests = ["Sleep/survives deep sleep", "Plain/ordinary"]
+        runner.test_suite.cases.extend([
+            # Phase 1 and phase 2 of the same case, as the parser saw them.
+            TestCase(name="Sleep/survives deep sleep", status=MockTestStatus.PASSED),
+            TestCase(name="Sleep/survives deep sleep", status=MockTestStatus.PASSED),
+            TestCase(name="Plain/ordinary", status=MockTestStatus.PASSED),
+        ])
+
+        runner._ensure_test_results()
+
+        names = sorted(c.name for c in runner.test_suite.cases)
+        assert names == ["Plain/ordinary", "Sleep/survives deep sleep"], (
+            f"The resumed case is counted twice: {names}"
+        )
+
+    def test_same_case_name_in_two_suites_both_survive(self):
+        """Dedupe on suite+name, never the bare case name. A name reused in
+        two TEST_SUITEs is two different tests; collapsing them would delete
+        real coverage from the total — a worse bug than the one being fixed.
+        """
+        from platformio.test.result import TestCase
+
+        runner = make_runner()
+        runner.protocol._completed_tests = [
+            "Cloud Serial Logging Configuration/Default configuration values",
+            "WelfareImuEnv/Default configuration values",
+        ]
+        runner.test_suite.cases.extend([
+            TestCase(
+                name="Cloud Serial Logging Configuration/Default configuration values",
+                status=MockTestStatus.PASSED,
+            ),
+            TestCase(
+                name="WelfareImuEnv/Default configuration values",
+                status=MockTestStatus.PASSED,
+            ),
+        ])
+
+        runner._ensure_test_results()
+
+        assert len(runner.test_suite.cases) == 2, (
+            "Two suites sharing a case name were merged: "
+            f"{[c.name for c in runner.test_suite.cases]}"
+        )

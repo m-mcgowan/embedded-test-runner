@@ -6,6 +6,19 @@ Follows [Keep a Changelog](https://keepachangelog.com/) conventions.
 ## [Unreleased]
 
 ### Fixed
+- **A resumed case is counted once again.** A test that sleeps or restarts runs
+  in two cycles, and PlatformIO's parser can emit an entry for each. The
+  reconciliation kept every PASSED entry naming a known test, identical names
+  included, so PlatformIO's total ran ahead of the runner's own by one per such
+  case: a 609-case run on ESP32-S3 hardware reported `[runner] 609 ran | 609
+  passed` beside `619 test cases: 619 succeeded`. `completed_tests` dedupes,
+  which is why only the outer number was wrong. One PASSED entry per test now.
+  The key is the entry name, which carries the suite — in that same run, five
+  case names were each used in two `TEST_SUITE`s, and keying on the bare name
+  would have reported 604, deleting five real tests to fix an overcount of ten.
+  Duplicate *failed* entries are deliberately left alone: they carry different
+  diagnostics, and inflating a count beats dropping a failure message.
+
 - **A case that fails on purpose no longer fails the run.** doctest settles
   `should_fail`, `may_fail` and `expected_failures(n)` itself, but it prints
   the `ERROR:` lines for the assertions involved *first* and gives its verdict
