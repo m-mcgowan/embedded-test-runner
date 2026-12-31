@@ -5,6 +5,41 @@ Follows [Keep a Changelog](https://keepachangelog.com/) conventions.
 
 ## [Unreleased]
 
+### Fixed
+- **A filter too long for one protocol line no longer loses the cases at the
+  cut.** An over-long `ETST:ARGS` payload was split on its first space, which
+  assumes the payload is one flag and one value. It is neither. Reported from
+  ESP32-S3 hardware: five exact `--tc` names framed to more than one line and
+  went out as `--tc "name 1,name 2,name 3,name 4` followed by
+  `--tc name 5"`. The device accumulates `ETST:ARGS` payloads and folds them
+  into one body before tokenizing, so the two lines rejoined into a single
+  quoted token that swallowed the second `--tc` and glued the tail onto the
+  fourth name: the run reported `3 to run` and said nothing about the two
+  that vanished. Every line was well formed and the CRC is computed after the
+  split, so no layer had anything to complain about.
+
+  The same parse also cut through a *later flag*. A run carrying both a case
+  filter and a suite exclusion arrives as one line,
+  `--tc "a,b,c" --tse *DeepSleep*,*Restart*`, and splitting it left the
+  `--tse` inside a quoted token the device read as part of a test-case name,
+  so the exclusion was not applied at all. On a suite that excludes a sleep
+  or restart case that is worse than a wider run: the excluded case
+  interrupts the device mid-run.
+
+  The payload is now tokenized the way the device's own `tokenize_args` does,
+  paired into flags and values, and only the value that overflows is split —
+  other flags keep their place and their own line. A value keeps the quote
+  character it arrived with, since one quote character may legitimately
+  appear inside the other.
+
+### Changed
+- **An unbalanced quote in a filter is now refused rather than sent.** The
+  device closes an unterminated quote at the end of the line it is
+  tokenizing, so a malformed filter did not fail — it ran a different set of
+  tests and reported success. `split_args_payload` now raises the new
+  `MalformedFilter` on the splitting path, where that silent loss lives. A
+  short malformed payload is still passed through unchanged.
+
 ## [0.4.5] — 2026-12-30
 
 ### Fixed
