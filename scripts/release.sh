@@ -23,8 +23,14 @@
 #                       only: it is the check that catches undeclared
 #                       dependencies, which a working checkout cannot see.
 #       --skip-ci       Do not wait for CI before tagging. Emergency use only.
+#       --skip-hil      Skip the hardware gate. Emergency use only: it is the
+#                       only check that runs the orchestration at all.
 #
-# Two gates stand between a commit and a tag, because v0.3.3 was tagged on a
+#   PIO_LABGRID_DEVICE='<device name>' scripts/release.sh <version>
+#                       Names the board for the hardware gate. Required
+#                       unless --skip-hil.
+#
+# Three gates stand between a commit and a tag, because v0.3.3 was tagged on a
 # red build:
 #
 #   1. A clean virtualenv, before anything is committed. The suite is installed
@@ -40,6 +46,15 @@
 #      real runners and the full matrix, without the round trip -- and it makes
 #      tagging a red build structurally impossible rather than merely
 #      discouraged.
+#
+#   3. The integration suite on a real board, before anything is committed.
+#      Gates 1 and 2 both run without hardware, so neither can see a break in
+#      the orchestration itself -- the sleep and restart cycles, the resume,
+#      the protocol conversation -- which is most of what this library does.
+#      The board is required rather than used when handy: `ci.sh --hil` exits
+#      0 when it skips for want of one, so an opportunistic gate would read
+#      as green on any machine without hardware, which is worse than having
+#      no gate at all.
 #
 # Each repo carries its own version — they are NOT released in lockstep.
 #
@@ -64,6 +79,7 @@ DRY_RUN=false
 MODE=full          # full | local | publish
 SKIP_VENV=false
 SKIP_CI=false
+SKIP_HIL=false
 REPO_DIR=""
 TODAY="$(date +%Y-%m-%d)"
 
@@ -103,6 +119,7 @@ while [[ $# -gt 0 ]]; do
         --repo)       REPO_DIR="${2:-}"; [[ -n "$REPO_DIR" ]] || die "--repo needs a directory"; shift 2 ;;
         --skip-venv)  SKIP_VENV=true; shift ;;
         --skip-ci)    SKIP_CI=true; shift ;;
+        --skip-hil)   SKIP_HIL=true; shift ;;
         -h|--help)    usage 0 ;;
         -*)           die "Unknown option: $1" ;;
         *)            [[ -z "$VERSION" ]] || die "Unexpected argument: $1"; VERSION="$1"; shift ;;
@@ -225,6 +242,54 @@ verify_clean_venv() {
      check. A missing entry in the dev extra is the usual cause."
     fi
     step "  clean venv: $(tail -1 "$venv/pytest.log")"
+}
+
+# Gate 3: the integration suite, on a real board, before anything is
+# committed. The host suite and CI both run without hardware, so nothing
+# else in this script can see a break in the orchestration itself -- the
+# sleep and restart cycles, the resume, the protocol conversation. Those are
+# most of what this library is.
+#
+# This gate is deliberately not opportunistic. `ci.sh --hil` exits 0 when it
+# skips for want of a board, so trusting its exit code alone would let a
+# release sail past the gate on any machine that happened not to have one --
+# a gate that silently does nothing is worse than no gate, because it reads
+# as green. So the device is required here, and its absence is an error with
+# a way out, rather than a shrug.
+#
+# A board locked by another session fails too, via piotest's own lock: that
+# is a "come back in a minute", not a reason to tag untested.
+verify_hardware() {
+    [[ -x "$REPO_DIR/ci.sh" ]] || return 0   # repo has no hardware tier
+
+    if $SKIP_HIL; then
+        step "Skipping the hardware gate (--skip-hil)"
+        return 0
+    fi
+    if $DRY_RUN; then
+        step "[dry-run] Would run the integration suite on hardware"
+        return 0
+    fi
+
+    if [[ -z "${PIO_LABGRID_DEVICE:-}" ]]; then
+        die "$REPO_NAME: no board named, so the hardware gate cannot run.
+     Set PIO_LABGRID_DEVICE to a registered usb-device name:
+       PIO_LABGRID_DEVICE='<device name>' $0 $VERSION
+     Or pass --skip-hil to release without running on hardware."
+    fi
+
+    step "Running the integration suite on '$PIO_LABGRID_DEVICE'"
+    local log
+    log="$(mktemp)"
+    if ! "$REPO_DIR/ci.sh" --hil > "$log" 2>&1; then
+        echo "--- hardware output ---" >&2
+        tail -40 "$log" >&2
+        rm -f "$log"
+        die "$REPO_NAME: the integration suite failed on hardware.
+     If the board is held by another session, wait and retry."
+    fi
+    step "  hardware: $(grep -E '^\[runner\] [0-9]+ ran' "$log" | tail -1)"
+    rm -f "$log"
 }
 
 # Gate 2: wait for every workflow run on a pushed SHA to conclude successfully.
@@ -351,6 +416,7 @@ fi
 # to recover from.
 if $DO_LOCAL; then
     verify_clean_venv
+    verify_hardware
 fi
 
 info "Preflight OK"
