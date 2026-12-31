@@ -42,11 +42,19 @@ class TestRunAll:
     """RUN_ALL runs all non-skipped tests."""
 
     def test_run_all_executes_non_skipped(self, device):
-        # Exclude DeepSleep suite — deep sleep tests use the ETST:SLEEP
-        # protocol which requires the full runner's sleep/wake orchestration.
-        # Our send_command() helper talks directly to the serial port and
-        # doesn't handle sleep cycles. Deep sleep is tested in test_sleep.py.
-        result = send_command(device, "RUN: --tse *DeepSleep*")
+        # Exclude every suite that interrupts the device mid-run.
+        # send_command() talks straight to the serial port and collects
+        # until ETST:DONE; it has none of the runner's orchestration, so a
+        # case that sleeps or reboots means DONE never arrives and the
+        # whole command times out with nothing parsed. Those cycles are
+        # covered by the integration suite, driven by the real runner.
+        #
+        # *Restart* covers both the Restart suite and
+        # ExpectedFailureRestart. Keep the patterns comma-separated in ONE
+        # --tse: doctest's parseOptionImpl scans argv backwards and takes
+        # the last occurrence, so a second --tse would silently replace
+        # this one rather than add to it.
+        result = send_command(device, "RUN: --tse *DeepSleep*,*Restart*")
         assert result["passed"] > 0
         assert "basic arithmetic" in result["tests_run"]
         assert "string operations" in result["tests_run"]
