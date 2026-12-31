@@ -364,16 +364,35 @@ broken plugin does not stop the others from running.
 
 ## Running this project's own tests
 
+`./ci.sh` is the source of truth. Every check GitHub runs is reachable from a
+single invocation of it, and the workflow is a thin orchestrator that calls
+one tier per job — so a green `./ci.sh` means a green CI.
+
 ```bash
 pip install -e ".[dev]"
-pytest                      # host-side suite; hardware tests skip themselves
+./ci.sh                     # what GitHub runs: host suite + native C++
+./ci.sh --full              # the above, then the hardware tiers
+./ci.sh --hil               # integration suite on a board (~70s)
+./ci.sh --acceptance        # raw-protocol acceptance suite (~30 min)
 ```
 
-Acceptance tests under `tests/acceptance/` talk to a real device and skip
-unless you give them one:
+The hardware tiers run only when `PIO_LABGRID_DEVICE` names a board, and skip
+with an explanation otherwise — so `--full` is safe on a machine with no
+hardware, and cannot run on GitHub even by accident:
 
 ```bash
-pytest tests/acceptance --port /dev/cu.usbmodem1101
+PIO_LABGRID_DEVICE='<usb-device name>' ./ci.sh --full
+```
+
+Run `--acceptance` after `--hil`, not before: it talks raw protocol to
+whatever firmware is on the board, and `--hil` is what puts the integration
+firmware there.
+
+The individual suites underneath, if you want one directly:
+
+```bash
+pytest                      # host-side suite; hardware tests skip themselves
+pytest tests/acceptance --port /dev/cu.usbmodem1101   # needs a real device
 ```
 
 The native C++ tests cover the doctest internals and are not part of the

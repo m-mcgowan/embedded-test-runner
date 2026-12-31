@@ -30,3 +30,6 @@ tests/integration/.pio/
 # whether the tree was dirty. pio.lock.json/.ini are the committed inputs.
 tests/integration/build_snapshot.json
 tests/integration/src/idf_component.yml
+
+# ci.sh run log
+ci.log

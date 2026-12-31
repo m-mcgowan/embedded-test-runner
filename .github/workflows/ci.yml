@@ -1,5 +1,16 @@
 name: CI
 
+# This workflow is a thin orchestrator. Every check it runs is reachable from
+# a single invocation of ./ci.sh, which is the source of truth — each job
+# installs its prerequisites and then calls one tier of that script. Don't add
+# test or build logic here: add a stage to ci.sh and call it. A gap between
+# what runs locally and what runs here is a bug.
+#
+# Hardware tiers (./ci.sh --hil, --acceptance) are absent by construction, not
+# by omission: they run only when $PIO_LABGRID_DEVICE names a board, and a
+# GitHub runner has none. Even `./ci.sh --full` here would be identical to the
+# quick tier.
+
 on:
   push:
     branches: [main]
@@ -26,29 +37,15 @@ jobs:
           pip install "embedded-bridge @ git+https://github.com/m-mcgowan/embedded-bridge.git#subdirectory=python"
           pip install -e ".[dev]"
 
-      - name: Run tests
-        # No --ignore flags: the acceptance tests skip themselves without a
-        # --port, and tests/test_suite_hygiene.py fails if a plain run ever
-        # stops collecting cleanly again. Ignoring directories is what let
-        # two collection bugs sit unnoticed in the first place.
-        run: pytest tests/ -v
+      - name: Host test suite
+        run: ./ci.sh --host
 
   native-cpp-tests:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v5
 
-      - name: Fetch doctest header
-        run: |
-          mkdir -p tests/doctest
-          curl -sL https://raw.githubusercontent.com/doctest/doctest/v2.4.11/doctest/doctest.h \
-            -o tests/doctest/doctest.h
-
-      - name: Build and run native C++ tests
-        run: |
-          cd tests
-          # -I../include so the harness can include the real
-          # etst/doctest/resume.h rather than a copy of it.
-          g++ -std=c++17 -Idoctest -I../include \
-            test_doctest_internals.cpp -o test_doctest_internals
-          ./test_doctest_internals -s
+      # ci.sh --native fetches the doctest header itself when it is absent,
+      # so there is no separate curl step to drift out of step with it.
+      - name: Native C++ internals tests
+        run: ./ci.sh --native
