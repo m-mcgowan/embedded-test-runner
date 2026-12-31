@@ -106,8 +106,8 @@ hardware_available() {
         echo "  usb-device not on PATH — skipping."
         return 1
     fi
-    if ! command -v pio >/dev/null 2>&1; then
-        echo "  pio not on PATH — skipping."
+    if ! command -v piotest >/dev/null 2>&1; then
+        echo "  piotest not on PATH — skipping."
         return 1
     fi
     return 0
@@ -116,14 +116,22 @@ hardware_available() {
 # ── Hardware tier 1: the integration suite (~70s) ──────────────────────────
 # Builds and uploads the integration firmware, then runs it through the real
 # runner — the full orchestration, including the sleep and restart cycles no
-# host test can reach. pio-labgrid acquires and releases the device lock
-# within the same SCons process.
+# host test can reach.
+#
+# Go through piotest rather than `pio test` directly. A bare `pio test` does
+# not work here: this project's tests/integration/platformio.ini has no
+# pio-labgrid integration, so nothing resolves a port and the upload dies
+# with "Could not configure port: (6, 'Device not configured')". piotest
+# resolves two separate ports (the bootloader one to upload to, the normal
+# one to talk to), takes the device lock, and exports ETST_ENV_* from the
+# board's bench_ fields — which these tests read, so this is about
+# correctness and not only convenience.
 run_hil() {
     ci_stage "Hardware integration suite"
     hardware_available --hil || return 0
 
     echo "  Running on '$PIO_LABGRID_DEVICE'..."
-    pio test -d "$ROOT/tests/integration" -e esp32s3 -v
+    piotest -d "$ROOT/tests/integration" -e esp32s3 -v "$PIO_LABGRID_DEVICE"
 }
 
 # ── Hardware tier 2: the acceptance suite (~30 min) ────────────────────────
