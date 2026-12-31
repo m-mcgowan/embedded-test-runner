@@ -5,6 +5,8 @@ Follows [Keep a Changelog](https://keepachangelog.com/) conventions.
 
 ## [Unreleased]
 
+## [0.4.5] — 2026-12-30
+
 ### Fixed
 - **A resumed case is counted once again.** A test that sleeps or restarts runs
   in two cycles, and PlatformIO's parser can emit an entry for each. The
