@@ -156,6 +156,101 @@ def _framed_args_len(payload):
     return len(format_crc(f"ETST:ARGS {payload}")) + 1
 
 
+class MalformedFilter(ValueError):
+    """An ETST:ARGS payload cannot be parsed into flags and values.
+
+    Today this means an unbalanced quote. The device closes an unterminated
+    quote at the end of the line it is tokenizing, so a malformed filter does
+    not fail -- it runs a different set of tests and says nothing. Refusing to
+    send is the only way the mistake stays visible.
+    """
+
+
+def _tokenize_payload(payload):
+    """Split a payload into (text, quote) tokens, as the device does.
+
+    Mirrors ``tokenize_args`` in include/etst/doctest/runner.h: whitespace
+    separates tokens, and a quoted run is taken verbatim up to its matching
+    quote. The quote character is kept, not just the fact of it: it is the
+    only thing distinguishing a value from a flag once the quotes are off, a
+    value that arrived quoted has to leave quoted, and a value quoted with
+    one character may legitimately contain the other.
+
+    Raises:
+        MalformedFilter: a quote is never closed.
+    """
+    tokens = []
+    i = 0
+    while i < len(payload):
+        while i < len(payload) and payload[i] == " ":
+            i += 1
+        if i >= len(payload):
+            break
+        if payload[i] in "\"'":
+            quote = payload[i]
+            i += 1
+            start = i
+            while i < len(payload) and payload[i] != quote:
+                i += 1
+            if i >= len(payload):
+                raise MalformedFilter(
+                    f"a {quote} in this filter is never closed, so the device "
+                    f"would quote to the end of the line and match something "
+                    f"other than what was asked for: {payload[:60]}..."
+                )
+            tokens.append((payload[start:i], quote))
+            i += 1
+        else:
+            start = i
+            while i < len(payload) and payload[i] != " ":
+                i += 1
+            tokens.append((payload[start:i], ""))
+    return tokens
+
+
+def _pair_tokens(tokens):
+    """Group tokens into (flag, value, quote) triples.
+
+    A payload carries several filter flags at once -- ``_build_args_and_run``
+    joins every filter part into one line -- so the first space in a payload
+    is not the boundary between a flag and its value. A bare flag (``--wake``,
+    ``--no-skip``) gets a value of None. A quoted token is always a value,
+    never a flag, so an exact case name beginning with a dash is safe.
+    """
+    pairs = []
+    i = 0
+    while i < len(tokens):
+        text, quote = tokens[i]
+        if quote or not text.startswith("-"):
+            pairs.append((None, text, quote))
+            i += 1
+            continue
+        if i + 1 < len(tokens):
+            next_text, next_quote = tokens[i + 1]
+            if next_quote or not next_text.startswith("-"):
+                pairs.append((text, next_text, next_quote))
+                i += 2
+                continue
+        pairs.append((text, None, ""))
+        i += 1
+    return pairs
+
+
+def _render_pair(flag, value, quote):
+    """Render one flag/value pair, re-quoting a value that needs it.
+
+    A value that arrived quoted keeps the quote character it arrived with. An
+    unquoted value that contains a space has to gain quotes, or the device
+    would tokenize it into two arguments.
+    """
+    if value is None:
+        return flag
+    if not quote and " " in value:
+        quote = '"'
+    value = f"{quote}{value}{quote}"
+    return value if flag is None else f"{flag} {value}"
+
+
 def split_args_payload(payload, budget):
     """Split one ETST:ARGS payload into payloads that each fit `budget`.
 
@@ -165,40 +260,81 @@ def split_args_payload(payload, budget):
     boundaries keeps every pattern, because the device folds repeated filter
     flags back into one before doctest sees them.
 
+    The payload is parsed into flag/value pairs first. Two things make that
+    necessary rather than tidy, both reported from hardware:
+
+    * A payload holds *several* flags (``--tc "..." --tse ...``), so splitting
+      on the first space treats the rest of the line as one flag's value and
+      cuts through a later flag.
+    * A value is quoted when it contains spaces, and the device accumulates
+      ARGS payloads into one body before tokenizing. Cutting between the
+      quotes makes the parts rejoin into a single token that swallows the
+      following flag -- five exact ``--tc`` names reported "3 to run", with
+      no error anywhere, because each line was well-formed and the CRC is
+      computed after the split.
+
     Raises:
         ArgsLineTooLong: the payload is over budget and has no split point --
             a non-filter argument, or a single pattern longer than a line.
             Sending it anyway only buys a CRC failure several minutes later.
+        MalformedFilter: the payload has an unbalanced quote.
     """
     if _framed_args_len(payload) <= budget:
         return [payload]
 
-    flag, _, values = payload.partition(" ")
-    if flag not in _SPLITTABLE_FLAGS or "," not in values:
-        raise ArgsLineTooLong(
-            f"a {len(payload)}-byte argument does not fit the device's "
-            f"{budget}-byte line and cannot be split: {payload[:60]}..."
+    pairs = _pair_tokens(_tokenize_payload(payload))
+
+    def too_long(flag, value):
+        rendered = _render_pair(flag, value, "")
+        return ArgsLineTooLong(
+            f"a {len(rendered)}-byte argument does not fit the device's "
+            f"{budget}-byte line and cannot be split: {rendered[:60]}..."
         )
 
-    parts = []
+    def split_value(flag, value, quote):
+        """Break one flag's pattern list into renderings that each fit."""
+        if flag not in _SPLITTABLE_FLAGS or "," not in value:
+            raise too_long(flag, value)
+        out = []
+        current = []
+        for pattern in value.split(","):
+            candidate = current + [pattern]
+            if _framed_args_len(
+                _render_pair(flag, ",".join(candidate), quote)
+            ) <= budget:
+                current = candidate
+                continue
+            if not current:
+                # One pattern on its own is already too long; there is
+                # nothing smaller to fall back to.
+                raise ArgsLineTooLong(
+                    f"the pattern {pattern[:40]!r} does not fit the device's "
+                    f"{budget}-byte line on its own"
+                )
+            out.append(_render_pair(flag, ",".join(current), quote))
+            current = [pattern]
+        out.append(_render_pair(flag, ",".join(current), quote))
+        return out
+
+    lines = []
     current = []
-    for pattern in values.split(","):
-        candidate = current + [pattern]
-        if _framed_args_len(f"{flag} {','.join(candidate)}") <= budget:
-            current = candidate
+    for flag, value, quote in pairs:
+        rendered = _render_pair(flag, value, quote)
+        if current and _framed_args_len(" ".join(current + [rendered])) <= budget:
+            current.append(rendered)
             continue
-        if not current:
-            # One pattern on its own is already too long; there is nothing
-            # smaller to fall back to.
-            raise ArgsLineTooLong(
-                f"the pattern {pattern[:40]!r} does not fit the device's "
-                f"{budget}-byte line on its own"
-            )
-        parts.append(f"{flag} {','.join(current)}")
-        current = [pattern]
+        if current:
+            lines.append(" ".join(current))
+            current = []
+        if _framed_args_len(rendered) <= budget:
+            current = [rendered]
+            continue
+        chunks = split_value(flag, value, quote)
+        lines.extend(chunks[:-1])
+        current = [chunks[-1]]
     if current:
-        parts.append(f"{flag} {','.join(current)}")
-    return parts
+        lines.append(" ".join(current))
+    return lines
 
 
 # Splitting a filter is only safe against a device that folds the pieces back
