@@ -5,6 +5,8 @@ Follows [Keep a Changelog](https://keepachangelog.com/) conventions.
 
 ## [Unreleased]
 
+## [0.4.6] — 2026-12-31
+
 ### Fixed
 - **A filter too long for one protocol line no longer loses the cases at the
   cut.** An over-long `ETST:ARGS` payload was split on its first space, which
